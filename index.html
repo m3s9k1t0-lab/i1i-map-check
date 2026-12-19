@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I1I 3D地図の確認</title>
+<meta name="claude:search" content="I1Iの地図の見た目を確かめる試作の確認用ページ。Mapboxの公開トークンを貼ると、3D建物・名所・丸い地球・昼夕夜・雨雪・海の深さつきの3D地図が出る。">
+<link href="https://cdn.jsdelivr.net/npm/mapbox-gl@3.37.1/dist/mapbox-gl.css" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#f6f7f9;--ink:#16181d;--sub:#5b6270;--line:#e2e5ea;--accent:#2f6fed;--danger:#c8372d}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;display:flex;flex-direction:column}
+header{padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid var(--line);background:#fff}
+h1{font-size:17px;margin:0 8px 0 0}
+#map{flex:1;min-height:60vh}
+button,select,input{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);padding:0 12px}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+#gate{padding:16px;max-width:640px}
+#gate p{margin:8px 0}
+#gate input{width:100%;margin:8px 0}
+.err{color:var(--danger)}
+.small{color:var(--sub);font-size:14px}
+#time{flex:1 1 160px}
+#info{font-size:13px;color:var(--sub);width:100%}
+.seg{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.seg button[aria-pressed="true"]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.hide{display:none!important}
+#status{padding:10px 12px;background:#fff4e5;border-bottom:1px solid #f0c98a;color:#5a3b00;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#status p{margin:0;flex:1 1 240px}
+</style>
+</head>
+<body>
+<header>
+  <h1>I1I 3D地図の確認（試作）</h1>
+  <div id="tools" class="hide" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
+    <select id="place" aria-label="場所">
+      <option value="138,36,1.6,0,0">地球全体（丸い地球・まずここから）</option>
+      <option value="139.7454,35.6586,16.2,64,-20">東京タワー（3D建物と名所）</option>
+      <option value="139.767125,35.681236,9.3,55,0">東京駅から30km（アプリのデモと同じ）</option>
+      <option value="138.7274,35.3606,11,55,0">富士山</option>
+      <option value="137.6178,36.5764,12,55,0">立山・黒部</option>
+      <option value="135.7681,35.0116,12,55,0">京都の山あい</option>
+      <option value="127.85,26.35,7.2,40,0">沖縄の海（海の深さ）</option>
+      <option value="143.2,38.2,5.2,30,0">日本海溝（海の深さ）</option>
+    </select>
+    <button id="base">航空写真</button>
+    <button id="reset">戻す</button>
+    <div class="seg" role="group" aria-label="明るさ">
+      <span class="small">明るさ</span>
+      <button data-light="auto" aria-pressed="true">太陽に合わせる</button>
+      <button data-light="dawn" aria-pressed="false">朝</button>
+      <button data-light="day" aria-pressed="false">昼</button>
+      <button data-light="dusk" aria-pressed="false">夕</button>
+      <button data-light="night" aria-pressed="false">夜</button>
+    </div>
+    <div class="seg" role="group" aria-label="天気">
+      <span class="small">天気</span>
+      <button data-weather="clear" aria-pressed="true">晴れ</button>
+      <button data-weather="rain" aria-pressed="false">雨</button>
+      <button data-weather="snow" aria-pressed="false">雪</button>
+    </div>
+    <button id="b3d" aria-pressed="true">3D建物 オン</button>
+    <button id="depth" aria-pressed="true">海の深さ オン</button>
+    <button id="quality">画質 標準</button>
+    <label class="small" for="time">太陽の時刻</label>
+    <input id="time" type="range" min="0" max="23.75" step="0.25" aria-label="太陽の時刻">
+    <button id="forget">トークンを消す</button>
+    <div id="info"></div>
+    <div id="note" class="small"></div>
+  </div>
+</header>
+<div id="status" class="hide" role="alert">
+  <p id="statusText"></p>
+  <button id="statusReload">読み込み直す</button>
+  <button id="statusToken">トークンを入れ直す</button>
+</div>
+<div id="gate">
+  <p>Mapboxの<b>公開トークン</b>（pk. で始まるもの）を貼ってください。</p>
+  <p class="small">トークンはこの端末のブラウザの中にだけ保存し、Mapboxの地図を読み込む以外には使いません。秘密のトークン（sk. で始まるもの）は受け付けません。</p>
+  <input id="token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="pk.eyJ1Ijoi...">
+  <button id="go" class="primary">地図を出す</button>
+  <p id="gateErr" class="err"></p>
+</div>
+<div id="map" class="hide"></div>
+<script src="https://cdn.jsdelivr.net/npm/mapbox-gl@3.37.1/dist/mapbox-gl.js"></script>
+<script>
+{
+// ---- アプリ（app/src/map/terrainStyle.ts）と同じ値 ----
+// Mapbox Standard：3D建物・名所の3Dモデル・木・建物の外観（窓など。東京など一部の都市）と、昼夕夜の明かりの切り替えがある地図
+const STYLES = { standard: 'mapbox://styles/mapbox/standard', satellite: 'mapbox://styles/mapbox/standard-satellite' };
+const BATHYMETRY = 'mapbox://mapbox.mapbox-bathymetry-v2';
+// 画質の段階。iPhoneで重いときは下げる（細かさ・木・建物の外観・山の陰影を減らす）
+const QUALITY = {
+  high: { label: '画質 高', pr: 2, trees: true, facades: true, hillshade: true },
+  normal: { label: '画質 標準', pr: 1.5, trees: false, facades: true, hillshade: true },
+  light: { label: '画質 軽い', pr: 1, trees: false, facades: false, hillshade: false },
+};
+const QUALITY_ORDER = ['high', 'normal', 'light'];
+const QKEY = 'i1i-preview-quality';
+// 昼と夜の境目：地球を引いて見たときに、今の夜側を暗くする（太陽の位置から計算）
+const MERC_LAT = 85.051129;
+const NIGHT_SIZE = 256;
+// 海の深さ（メートル）ごとの色。浅い海は明るい水色、深い海溝は濃い紺。
+const DEPTH_COLOR = ['interpolate', ['linear'], ['abs', ['to-number', ['get', 'min_depth'], 0]],
+  0, '#bfeaf5', 50, '#8fd6ec', 200, '#58b4dc', 1000, '#2f86c0', 3000, '#1d5d9c', 6000, '#0f3470', 9000, '#06173f'];
+// 雨と雪：引いて見ているときは出さない（地図全体が白くならないように）。色は Standard に任せる（夜は暗くなる）
+const reveal = (v) => ['interpolate', ['linear'], ['zoom'], 11, 0, 13, v];
+const RAIN = { density: reveal(0.5), intensity: 1.0, opacity: 0.7, vignette: reveal(1.0), direction: [0, 80], 'droplet-size': [2.6, 18.2], 'distortion-strength': 0.7, 'center-thinning': 0 };
+const SNOW = { density: reveal(0.85), intensity: 1.0, 'center-thinning': 0.1, direction: [0, 50], opacity: 1.0, 'flake-size': 0.71, vignette: reveal(0.3) };
+const DEM = 'mapbox://mapbox.mapbox-terrain-dem-v1';
+const PITCH = 55;
+const EXAGGERATION = ['interpolate', ['exponential', 1.5], ['zoom'], 7, 1.8, 10, 1.45, 13, 1.12, 15, 1.0];
+const PALETTES = {
+  day: { fog: '#dfe9f3', high: '#3d7cc9', space: '#8fb8e8', blend: 0.06, stars: 0, shadow: '#3b4a5a', highlight: '#fffdf5', accent: '#5a6b5a' },
+  golden: { fog: '#f3d9bd', high: '#d98c5f', space: '#4a6fa5', blend: 0.1, stars: 0, shadow: '#4a3b52', highlight: '#ffe2b8', accent: '#7a5a4a' },
+  twilight: { fog: '#8a8fb0', high: '#3b3f7a', space: '#1b2142', blend: 0.12, stars: 0.25, shadow: '#1e2140', highlight: '#b9b6e0', accent: '#3a3d60' },
+  night: { fog: '#2a3045', high: '#121833', space: '#070a16', blend: 0.08, stars: 0.6, shadow: '#05070f', highlight: '#6b7699', accent: '#1a1f33' },
+};
+const PINS = [
+  ['丸の内の夕焼けがきれい', 35.6812, 139.7645], ['神田でおすすめのカレー', 35.6917, 139.7708], ['黒い手袋の落とし物', 35.6839, 139.7745],
+  ['皇居ランの人多い', 35.6852, 139.7528], ['公園にハトの大群', 35.6735, 139.7558], ['横浜の観覧車ライトアップ', 35.4553, 139.6375],
+];
+const ME = [139.767125, 35.681236];
+const RADIUS_KM = 30;
+
+function sunPosition(date, lat0, lng0) {
+  const rad = Math.PI / 180, jd = date.getTime() / 864e5 + 2440587.5, t = (jd - 2451545) / 36525;
+  const l0 = (280.46646 + t * (36000.76983 + t * 0.0003032)) % 360, m = 357.52911 + t * (35999.05029 - 0.0001537 * t);
+  const e = 0.016708634 - t * (0.000042037 + 0.0000001267 * t);
+  const c = Math.sin(m * rad) * (1.914602 - t * (0.004817 + 0.000014 * t)) + Math.sin(2 * m * rad) * (0.019993 - 0.000101 * t) + Math.sin(3 * m * rad) * 0.000289;
+  const omega = 125.04 - 1934.136 * t, lambda = l0 + c - 0.00569 - 0.00478 * Math.sin(omega * rad);
+  const eps = 23 + (26 + (21.448 - t * (46.815 + t * (0.00059 - t * 0.001813))) / 60) / 60 + 0.00256 * Math.cos(omega * rad);
+  const decl = Math.asin(Math.sin(eps * rad) * Math.sin(lambda * rad)), y = Math.tan((eps / 2) * rad) ** 2;
+  const eq = (4 / rad) * (y * Math.sin(2 * l0 * rad) - 2 * e * Math.sin(m * rad) + 4 * e * y * Math.sin(m * rad) * Math.cos(2 * l0 * rad) - 0.5 * y * y * Math.sin(4 * l0 * rad) - 1.25 * e * e * Math.sin(2 * m * rad));
+  const min = date.getUTCHours() * 60 + date.getUTCMinutes() + date.getUTCSeconds() / 60;
+  const tst = (((min + eq + 4 * lng0) % 1440) + 1440) % 1440;
+  const ha = (tst / 4 < 0 ? tst / 4 + 180 : tst / 4 - 180) * rad, lat = lat0 * rad;
+  const cz = Math.min(1, Math.max(-1, Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(ha)));
+  const az = Math.atan2(Math.sin(ha), Math.cos(ha) * Math.sin(lat) - Math.tan(decl) * Math.cos(lat));
+  return { az: (((az / rad + 180) % 360) + 360) % 360, el: 90 - Math.acos(cz) / rad };
+}
+function readable(az) {
+  const d = ((az - 315 + 540) % 360) - 180;
+  const f = Math.abs(d) > 90 ? Math.sign(d) * (180 - Math.abs(d)) : d;
+  return Math.round((315 + f + 360) % 360);
+}
+function look(date, lat, lng, heading) {
+  const h = ((heading % 360) + 360) % 360, s = sunPosition(date, lat, lng);
+  const daylight = s.el >= 10 ? 'day' : s.el >= 0 ? 'golden' : s.el >= -6 ? 'twilight' : 'night';
+  const p = PALETTES[daylight], lit = s.el > 2, az = lit ? Math.round(s.az) % 360 : 315;
+  const el = Math.max(2, Math.min(60, s.el));
+  return {
+    daylight, az, el: s.el,
+    dir: (readable((az - h + 360) % 360) + Math.round(h)) % 360,
+    strength: lit ? Math.round((0.75 - ((el - 2) / 58) * 0.4) * 100) / 100 : 0.4, p,
+  };
+}
+function ring(lat, lng, km) {
+  const R = 6371, d = km / R, la = lat * Math.PI / 180, lo = lng * Math.PI / 180, out = [];
+  for (let i = 0; i <= 128; i++) {
+    const b = (i / 128) * 2 * Math.PI;
+    const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
+    out.push([lo2 * 180 / Math.PI, la2 * 180 / Math.PI]);
+  }
+  return out;
+}
+
+const $ = (id) => document.getElementById(id);
+const KEY = 'i1i-preview-mapbox-token';
+const TOKEN_RE = /^pk\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
+let lastPreset = null;
+let quality = (() => { try { const q = localStorage.getItem(QKEY); return QUALITY[q] ? q : 'normal'; } catch { return 'normal'; } })();
+let watchdog = 0;
+let qualityPicked = false, slowMoves = 0, frames = 0, moveStart = 0, nightTimer = 0, nightQueued = false;
+let nightStale = false, nightCanvas = null, measuring = false;
+// 見た目（スタイル）を読み終えたか。isStyleLoaded() はタイルの読み込み中も false になるので使わない
+let ready = false;
+let map = null, base = 'standard', light = 'auto', weather = 'clear', show3d = true, showDepth = true;
+const now = new Date();
+const jstHour = ((now.getUTCHours() + 9) % 24) + Math.floor(now.getUTCMinutes() / 15) / 4;
+$('time').value = String(jstHour);
+
+// 地図が出ないときに、理由を画面の上に文字で出す（白いままにしない）
+function showProblem(msg) {
+  $('statusText').textContent = msg;
+  $('status').classList.remove('hide');
+}
+function backToGate() {
+  try { localStorage.removeItem(KEY); } catch {}
+  location.reload();
+}
+function readToken() { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } }
+function saveToken(t) { try { localStorage.setItem(KEY, t); } catch {} }
+function sunDate() {
+  const h = Number($('time').value), d = new Date(now);
+  // 今日の日本時間の h 時
+  const jst = new Date(d.getTime() + 9 * 3600e3);
+  return new Date(Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate(), 0, 0) - 9 * 3600e3 + h * 3600e3);
+}
+
+// 太陽の高さから Mapbox Standard の明るさを選ぶ。手で選んだときはそれを使う。
+function presetFor(daylight, hourJst, zoom) {
+  if (light !== 'auto') return light;
+  // 地球全体を見ているときは昼の明るさにして、夜側は境目の影で見せる（全体が夜になって境目が消えないように）
+  if (zoom < 5) return 'day';
+  if (daylight === 'day') return 'day';
+  if (daylight === 'night') return 'night';
+  return hourJst < 12 ? 'dawn' : 'dusk';
+}
+
+function applyBasemap() {
+  const set = (k, v) => { try { map.setConfigProperty('basemap', k, v); } catch {} };
+  // 航空写真版（Standard Satellite）には3D建物の設定がない
+  if (base === 'standard') {
+    set('show3dObjects', show3d);
+    set('show3dBuildings', show3d);
+    set('show3dLandmarks', show3d);
+    set('show3dFacades', show3d && QUALITY[quality].facades);
+    set('show3dTrees', show3d && QUALITY[quality].trees);
+  }
+  set('showPointOfInterestLabels', true);
+  set('showTransitLabels', true);
+  set('showPlaceLabels', true);
+}
+
+// 太陽の真下の点（赤緯と経度）。sunPosition と同じ式から。
+function subsolar(date) {
+  const rad = Math.PI / 180, jd = date.getTime() / 864e5 + 2440587.5, t = (jd - 2451545) / 36525;
+  const l0 = (280.46646 + t * (36000.76983 + t * 0.0003032)) % 360, m = 357.52911 + t * (35999.05029 - 0.0001537 * t);
+  const e = 0.016708634 - t * (0.000042037 + 0.0000001267 * t);
+  const c = Math.sin(m * rad) * (1.914602 - t * (0.004817 + 0.000014 * t)) + Math.sin(2 * m * rad) * (0.019993 - 0.000101 * t) + Math.sin(3 * m * rad) * 0.000289;
+  const omega = 125.04 - 1934.136 * t, lambda = l0 + c - 0.00569 - 0.00478 * Math.sin(omega * rad);
+  const eps = 23 + (26 + (21.448 - t * (46.815 + t * (0.00059 - t * 0.001813))) / 60) / 60 + 0.00256 * Math.cos(omega * rad);
+  const decl = Math.asin(Math.sin(eps * rad) * Math.sin(lambda * rad)), y = Math.tan((eps / 2) * rad) ** 2;
+  const eq = (4 / rad) * (y * Math.sin(2 * l0 * rad) - 2 * e * Math.sin(m * rad) + 4 * e * y * Math.sin(m * rad) * Math.cos(2 * l0 * rad) - 0.5 * y * y * Math.sin(4 * l0 * rad) - 1.25 * e * e * Math.sin(2 * m * rad));
+  const min = date.getUTCHours() * 60 + date.getUTCMinutes() + date.getUTCSeconds() / 60;
+  // 真太陽時が正午（720分）になる経度
+  const lng = ((((720 - min - eq) / 4) + 540) % 360) - 180;
+  return { decl, lng };
+}
+// 夜側の影の絵（メルカトルの正方形）。太陽が沈むと少しずつ暗く、地平線の8°下で一番暗い。
+function nightImage(date) {
+  const { decl, lng: sl } = subsolar(date), rad = Math.PI / 180;
+  if (!nightCanvas) {
+    nightCanvas = document.createElement('canvas');
+    nightCanvas.width = NIGHT_SIZE; nightCanvas.height = NIGHT_SIZE;
+  }
+  const cv = nightCanvas, ctx = cv.getContext('2d'), img = ctx.createImageData(NIGHT_SIZE, NIGHT_SIZE), px = img.data;
+  const sd = Math.sin(decl), cd = Math.cos(decl), cosH = new Float32Array(NIGHT_SIZE);
+  for (let x = 0; x < NIGHT_SIZE; x++) cosH[x] = Math.cos((-180 + (360 * (x + 0.5)) / NIGHT_SIZE - sl) * rad);
+  for (let y = 0; y < NIGHT_SIZE; y++) {
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / NIGHT_SIZE)));
+    const a = Math.sin(lat) * sd, b = Math.cos(lat) * cd;
+    for (let x = 0; x < NIGHT_SIZE; x++) {
+      const sinEl = a + b * cosH[x];
+      // 太陽の高さ 0°（sin=0）→ 明るい、-8°（sin≈-0.139）→ いちばん暗い
+      let k = -sinEl / 0.139;
+      if (k <= 0) continue;
+      if (k > 1) k = 1;
+      k = k * k * (3 - 2 * k);
+      const i = (y * NIGHT_SIZE + x) * 4;
+      px[i] = 8; px[i + 1] = 14; px[i + 2] = 40; px[i + 3] = Math.round(k * 165);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv.toDataURL('image/png');
+}
+function addNight() {
+  map.addSource('i1i-night', { type: 'image', url: nightImage(sunDate()), coordinates: [[-180, MERC_LAT], [180, MERC_LAT], [180, -MERC_LAT], [-180, -MERC_LAT]] });
+  map.addLayer({ id: 'i1i-night', type: 'raster', source: 'i1i-night', slot: 'middle', maxzoom: 5,
+    paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 4, 1, 5, 0], 'raster-fade-duration': 0, 'raster-resampling': 'linear' } });
+}
+// 時刻を動かしたとき・5分ごとに描き直す（動かしている間は1こま1回まで）
+// 近づいて影が見えないときは描かずに、離れたときにまとめて描く
+function updateNight() {
+  if (!map || !ready) return;
+  if (map.getZoom() >= 5) { nightStale = true; return; }
+  if (nightQueued) return;
+  nightQueued = true;
+  setTimeout(() => {
+    nightQueued = false;
+    nightStale = false;
+    const src = map && ready && map.getSource('i1i-night');
+    if (src) src.updateImage({ url: nightImage(sunDate()) });
+  }, 150);
+}
+
+// 動きが重い（1秒に18こま未満が2回続く）ときは、自分で選んでいなければ画質を1段下げる
+function watchSpeed() {
+  // 読み込み中の動きは遅くて当たり前なので数えない
+  map.on('movestart', () => { frames = 0; moveStart = performance.now(); measuring = map.areTilesLoaded(); });
+  map.on('render', () => { if (map.isMoving()) frames++; });
+  map.on('moveend', () => {
+    if (nightStale && map.getZoom() < 5) updateNight();
+    if (!measuring) return;
+    const dt = (performance.now() - moveStart) / 1000;
+    if (dt < 1) return;
+    slowMoves = frames / dt < 18 ? slowMoves + 1 : 0;
+    if (slowMoves >= 2 && !qualityPicked && quality !== 'light') {
+      slowMoves = 0;
+      setQuality(QUALITY_ORDER[QUALITY_ORDER.indexOf(quality) + 1], false);
+      $('note').textContent = `動きが重かったので「${QUALITY[quality].label}」に下げました。`;
+    }
+  });
+}
+function setQuality(q, picked) {
+  const prevPr = Math.min(window.devicePixelRatio || 1, QUALITY[quality].pr);
+  quality = q;
+  if (picked) qualityPicked = true;
+  try { localStorage.setItem(QKEY, q); } catch {}
+  $('quality').textContent = QUALITY[q].label;
+  const pr = Math.min(window.devicePixelRatio || 1, QUALITY[q].pr);
+  if (!map) return;
+  // 細かさ（pixelRatio）は地図を作り直さないと変えられない。今の場所はそのまま
+  if (pr !== prevPr) { setTimeout(rebuild, 0); return; }
+  if (ready) { applyBasemap(); applyHillshade(); }
+}
+// 本物の太陽に合わせた山の陰影。標高データは立体と同じものを使う（読み込みを半分にして軽く）。
+// 航空写真には写真の影があるので付けない。「画質 軽い」でも付けない
+function applyHillshade() {
+  const want = base === 'standard' && QUALITY[quality].hillshade;
+  if (map.getLayer('i1i-hillshade')) { map.setLayoutProperty('i1i-hillshade', 'visibility', want ? 'visible' : 'none'); return; }
+  if (want) map.addLayer({ id: 'i1i-hillshade', type: 'hillshade', source: 'i1i-dem', slot: 'bottom', paint: { 'hillshade-illumination-anchor': 'map' } });
+}
+function rebuild() {
+  if (!map) return;
+  const c = map.getCenter();
+  const cam = { center: [c.lng, c.lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
+  map.remove();
+  map = null;
+  ready = false;
+  start(mapboxgl.accessToken, cam);
+}
+
+function applyWeather() {
+  if (!map || !ready) return;
+  try { map.setRain(weather === 'rain' ? RAIN : null); } catch {}
+  try { map.setSnow(weather === 'snow' ? SNOW : null); } catch {}
+}
+
+function applyDepth() {
+  if (!map || !map.getLayer('i1i-depth')) return;
+  map.setLayoutProperty('i1i-depth', 'visibility', showDepth ? 'visible' : 'none');
+}
+
+function applyLook() {
+  if (!map || !ready) return;
+  const c = map.getCenter(), L = look(sunDate(), c.lat, c.lng, map.getBearing());
+  // 空・かすみ・星・建物の明かりは、Mapbox Standard の明るさ（朝・昼・夕・夜）に任せる
+  const preset = presetFor(L.daylight, Number($('time').value), map.getZoom());
+  if (preset !== lastPreset) { try { map.setConfigProperty('basemap', 'lightPreset', preset); lastPreset = preset; } catch {} }
+  if (map.getLayer('i1i-hillshade')) {
+    map.setPaintProperty('i1i-hillshade', 'hillshade-illumination-direction', L.dir);
+    map.setPaintProperty('i1i-hillshade', 'hillshade-exaggeration', L.strength);
+    map.setPaintProperty('i1i-hillshade', 'hillshade-shadow-color', L.p.shadow);
+    map.setPaintProperty('i1i-hillshade', 'hillshade-highlight-color', L.p.highlight);
+    map.setPaintProperty('i1i-hillshade', 'hillshade-accent-color', L.p.accent);
+  }
+  const hh = Math.floor(Number($('time').value)), mm = Math.round((Number($('time').value) - hh) * 60);
+  const names = { day: '昼', golden: '夕方・朝方', twilight: '薄明', night: '夜' };
+  const pnames = { dawn: '朝', day: '昼', dusk: '夕', night: '夜' };
+  $('info').textContent = `日本時間 ${hh}:${String(mm).padStart(2, '0')}・太陽の方位 ${Math.round(L.az)}°・高さ ${Math.round(L.el)}°（${names[L.daylight]}）・地図の明るさ ${pnames[preset]}・陰影の光 ${L.dir}°・陰影の強さ ${L.strength}・ズーム ${map.getZoom().toFixed(1)}`;
+}
+
+function addOwnLayers() {
+  lastPreset = null;
+  ready = true;
+  // 地名の日本語は地図を作るときの language: 'ja' で出す（Standard は中の文字を直接書き換えられないため）
+  applyBasemap();
+  map.addSource('i1i-dem', { type: 'raster-dem', url: DEM, tileSize: 512, maxzoom: 14 });
+  map.setTerrain({ source: 'i1i-dem', exaggeration: EXAGGERATION });
+  // 海の深さ（GEBCOの海底地形を、深さごとの色の面で）。海と陸の面の上・道路の下（slot: bottom）
+  map.addSource('i1i-bathymetry', { type: 'vector', url: BATHYMETRY });
+  map.addLayer({ id: 'i1i-depth', type: 'fill', source: 'i1i-bathymetry', 'source-layer': 'depth', slot: 'bottom',
+    // 深いところを上に描く（深さの面が重なっていても、いちばん深い色が見える）。地図では海の色をこの色で置き換える
+    layout: { visibility: showDepth ? 'visible' : 'none', 'fill-sort-key': ['abs', ['to-number', ['get', 'min_depth'], 0]] },
+    paint: { 'fill-color': DEPTH_COLOR, 'fill-opacity': base === 'satellite' ? 0.45 : 1, 'fill-antialias': false } });
+  // 本物の太陽に合わせた山の陰影（今までと同じ）。航空写真では写真に影があるので付けない
+  applyHillshade();
+  addNight();
+  map.addSource('i1i-range', { type: 'geojson', data: { type: 'FeatureCollection', features: [
+    { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: ring(ME[1], ME[0], RADIUS_KM) } },
+    { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: ME } },
+  ] } });
+  map.addLayer({ id: 'i1i-range-line', slot: 'top', type: 'line', source: 'i1i-range', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#2F6FED', 'line-width': 2, 'line-dasharray': [2, 2], 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'i1i-me-halo', slot: 'top', type: 'circle', source: 'i1i-range', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#2F6FED', 'circle-opacity': 0.18, 'circle-radius': 22, 'circle-pitch-alignment': 'map' } });
+  map.addLayer({ id: 'i1i-me', slot: 'top', type: 'circle', source: 'i1i-range', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#2F6FED', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'viewport' } });
+  map.addSource('i1i-topics', { type: 'geojson', cluster: true, clusterRadius: 56, clusterMaxZoom: 18,
+    data: { type: 'FeatureCollection', features: PINS.map(([title, lat, lng], i) => ({ type: 'Feature', properties: { id: String(i), title }, geometry: { type: 'Point', coordinates: [lng, lat] } })) } });
+  map.addLayer({ id: 'i1i-pin-titles', slot: 'top', type: 'symbol', source: 'i1i-topics', filter: ['!', ['has', 'point_count']], minzoom: 11,
+    layout: { 'text-field': ['get', 'title'], 'text-font': ['DIN Pro Medium', 'Arial Unicode MS Regular'], 'text-size': 12, 'text-max-width': 8, 'text-anchor': 'bottom', 'text-offset': [0, -0.9], 'text-optional': true },
+    paint: { 'text-color': '#16181D', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
+  map.addLayer({ id: 'i1i-clusters', slot: 'top', type: 'circle', source: 'i1i-topics', filter: ['has', 'point_count'],
+    paint: { 'circle-color': '#2F6FED', 'circle-radius': ['step', ['get', 'point_count'], 16, 10, 19, 100, 23], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'viewport' } });
+  map.addLayer({ id: 'i1i-cluster-count', slot: 'top', type: 'symbol', source: 'i1i-topics', filter: ['has', 'point_count'],
+    layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-font': ['DIN Pro Bold', 'Arial Unicode MS Bold'], 'text-size': 13, 'text-allow-overlap': true, 'text-ignore-placement': true, 'text-pitch-alignment': 'viewport' },
+    paint: { 'text-color': '#fff' } });
+  map.addLayer({ id: 'i1i-pins', slot: 'top', type: 'circle', source: 'i1i-topics', filter: ['!', ['has', 'point_count']],
+    paint: { 'circle-color': '#C8372D', 'circle-radius': 7, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'viewport' } });
+  applyWeather();
+  applyLook();
+}
+
+function start(token, cam) {
+  if (typeof mapboxgl === 'undefined') {
+    showProblem('地図の部品（Mapbox）を読み込めませんでした。電波の良いところで「読み込み直す」を押してください。');
+    return;
+  }
+  mapboxgl.accessToken = token;
+  $('gate').classList.add('hide');
+  $('map').classList.remove('hide');
+  $('tools').classList.remove('hide');
+  const [lng, lat, z, pitch, bearing] = $('place').value.split(',').map(Number);
+  const view = cam || { center: [lng, lat], zoom: z, pitch, bearing };
+  try {
+    // projection: 'globe' … 引いて見ると地球が丸くなる（寄ると普通の地図と同じ）
+    // pixelRatio は画質の段階で1〜2：iPhone（3倍）のままだと3D建物で重く、画面の記憶も足りなくなりやすい
+    map = new mapboxgl.Map({ container: 'map', style: STYLES[base], ...view, maxPitch: 80, maxZoom: 19,
+      projection: 'globe', language: 'ja', pixelRatio: Math.min(window.devicePixelRatio || 1, QUALITY[quality].pr), fadeDuration: 0 });
+  } catch (e) {
+    showProblem('この端末では地図を出せませんでした（' + ((e && e.message) || e) + '）。Safariを最新にするか、別のブラウザでお試しください。');
+    return;
+  }
+  map.addControl(new mapboxgl.NavigationControl({ visualizePitch: true }), 'top-left');
+  map.on('style.load', () => {
+    try { addOwnLayers(); } catch (e) { showProblem('地図に印を重ねるところで止まりました（' + ((e && e.message) || e) + '）。'); }
+  });
+  map.on('moveend', applyLook);
+  watchSpeed();
+  clearInterval(nightTimer);
+  nightTimer = setInterval(updateNight, 5 * 60 * 1000);
+  // 20秒たっても見た目を読めないときは、理由の見当を出す
+  clearTimeout(watchdog);
+  watchdog = setTimeout(() => {
+    if (!ready) showProblem('地図の見た目を20秒たっても読み込めません。電波か、Mapboxのトークンの設定（使えるURLの制限）を確かめてください。');
+  }, 20000);
+  map.once('style.load', () => clearTimeout(watchdog));
+  // iPhoneで画面の記憶が足りないと、地図の描画が止まって白くなる
+  // map.remove()（画質を変えたとき）でも古い画面に同じ知らせが来るので、今の地図の画面だけを見る
+  const canvas = map.getCanvas();
+  canvas.addEventListener('webglcontextlost', (ev) => {
+    if (!map || map.getCanvas() !== canvas) return;
+    ev.preventDefault();
+    if (quality !== 'light') { try { localStorage.setItem(QKEY, 'light'); } catch {} }
+    showProblem('iPhoneの画面の記憶が足りず、地図が止まりました。次は「画質 軽い」で開くので、「読み込み直す」を押してください。');
+  });
+  let shown = false;
+  map.on('error', (e) => {
+    const err = e && e.error, st = err && err.status;
+    if (st === 401 || st === 403) {
+      showProblem('トークンが使えませんでした。Mapboxのページで公開トークン（pk.）をコピーし直して、「トークンを入れ直す」から貼ってください。');
+      return;
+    }
+    // タイル1枚の失敗（海の深さなど）は地図を止めないので、文字は下の行に小さく出す
+    if (e && e.sourceId) { $('info').textContent = '一部の地図データを読めませんでした（' + e.sourceId + '）。'; return; }
+    if (!shown) { shown = true; showProblem('地図の読み込みで問題が出ました（' + ((err && err.message) || 'くわしい理由は不明') + '）。'); }
+  });
+}
+
+$('go').addEventListener('click', () => {
+  const t = $('token').value.trim();
+  if (/^sk\./.test(t)) { $('gateErr').textContent = 'これは秘密のトークン（sk.）です。貼らないでください。公開トークン（pk.）を使います。'; return; }
+  if (!TOKEN_RE.test(t)) { $('gateErr').textContent = 'pk. で始まる公開トークンを、まるごと貼ってください。'; return; }
+  saveToken(t);
+  start(t);
+});
+$('base').addEventListener('click', () => {
+  if (!map) return;
+  base = base === 'standard' ? 'satellite' : 'standard';
+  $('base').textContent = base === 'standard' ? '航空写真' : '地図';
+  ready = false;
+  map.setStyle(STYLES[base], { diff: false });
+});
+$('reset').addEventListener('click', () => {
+  if (!map) return;
+  const [lng, lat, z, pitch, bearing] = $('place').value.split(',').map(Number);
+  map.flyTo({ center: [lng, lat], zoom: z, pitch, bearing, duration: 1800, essential: true });
+});
+function press(attr, value) {
+  for (const b of document.querySelectorAll(`[data-${attr}]`)) b.setAttribute('aria-pressed', String(b.dataset[attr] === value));
+}
+for (const b of document.querySelectorAll('[data-light]')) b.addEventListener('click', () => { light = b.dataset.light; press('light', light); applyLook(); });
+for (const b of document.querySelectorAll('[data-weather]')) b.addEventListener('click', () => { weather = b.dataset.weather; press('weather', weather); applyWeather(); });
+$('b3d').addEventListener('click', () => {
+  show3d = !show3d;
+  $('b3d').setAttribute('aria-pressed', String(show3d));
+  $('b3d').textContent = show3d ? '3D建物 オン' : '3D建物 オフ';
+  if (map && ready) applyBasemap();
+});
+$('quality').textContent = QUALITY[quality].label;
+$('quality').addEventListener('click', () => {
+  setQuality(QUALITY_ORDER[(QUALITY_ORDER.indexOf(quality) + 1) % QUALITY_ORDER.length], true);
+  $('note').textContent = '';
+});
+$('depth').addEventListener('click', () => {
+  showDepth = !showDepth;
+  $('depth').setAttribute('aria-pressed', String(showDepth));
+  $('depth').textContent = showDepth ? '海の深さ オン' : '海の深さ オフ';
+  applyDepth();
+});
+$('place').addEventListener('change', () => $('reset').click());
+$('time').addEventListener('input', () => { applyLook(); updateNight(); });
+$('forget').addEventListener('click', backToGate);
+$('statusToken').addEventListener('click', backToGate);
+$('statusReload').addEventListener('click', () => location.reload());
+
+const saved = readToken();
+if (TOKEN_RE.test(saved)) start(saved);
+else if (typeof mapboxgl === 'undefined') showProblem('地図の部品（Mapbox）を読み込めませんでした。電波の良いところで「読み込み直す」を押してください。');
+}
+</script>
+</body>
+</html>
