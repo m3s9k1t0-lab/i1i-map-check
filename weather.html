@@ -1,0 +1,1140 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I1I 天気の確認</title>
+<link href="https://cdn.jsdelivr.net/npm/mapbox-gl@3.37.1/dist/mapbox-gl.css" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#f6f7f9;--ink:#16181d;--sub:#5b6270;--line:#e2e5ea;--accent:#2f6fed}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;display:flex;flex-direction:column;height:100dvh}
+header{padding:8px 10px;background:#fff;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+h1{font-size:16px;margin:0 6px 0 0}
+button{font:inherit;font-size:14px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 11px;color:var(--ink)}
+button[aria-pressed="false"]{color:var(--sub);background:#eef0f3}
+#mapWrap{position:relative;flex:1;min-height:0}
+#map{position:absolute;inset:0}
+#credit{position:absolute;right:6px;bottom:24px;max-width:70%;font-size:10px;line-height:1.35;background:rgba(255,255,255,.8);border-radius:6px;padding:2px 6px;text-align:right;z-index:2}
+#here{position:absolute;top:8px;right:8px;z-index:2;background:rgba(255,255,255,.9);border-radius:12px;padding:6px 10px;font-size:14px;line-height:1.3;box-shadow:0 1px 4px rgba(0,0,0,.15);display:none;text-align:right}
+#here b{font-size:20px}
+#here .sub{font-size:11px}
+#cross{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;z-index:2;pointer-events:none;display:none}
+#cross:before,#cross:after{content:"";position:absolute;background:rgba(22,24,29,.6)}
+#cross:before{left:6px;top:0;width:2px;height:14px}
+#cross:after{top:6px;left:0;height:2px;width:14px}
+#info{background:#fff;border-top:1px solid var(--line);padding:8px 10px;font-size:13px;max-height:34vh;overflow:auto}
+#info p{margin:2px 0}
+.sub{color:var(--sub)}
+#tokenBox{padding:16px;display:none;gap:8px;flex-direction:column}
+#tokenBox input{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>天気の確認</h1>
+  <button id="tClouds" aria-pressed="true">雲</button>
+  <button id="tRain" aria-pressed="true">雨雲</button>
+  <button id="tTyphoon" aria-pressed="true">台風</button>
+  <button id="tFx" aria-pressed="true">雨・雪の演出</button>
+  <button id="tThermo" aria-pressed="false">気温の色</button>
+  <button id="tSample" aria-pressed="false">見本の台風</button>
+  <button id="reload">読み直す</button>
+</header>
+<div id="tokenBox">
+  <p>地図を出すには Mapbox の公開トークン（pk. で始まるもの）が要ります。確認ページ（index.html）で入れてあれば、同じサイトに置いたこのページでも自動で使います。</p>
+  <input id="token" placeholder="pk.で始まるトークン" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="saveToken">このトークンで地図を出す</button>
+</div>
+<div id="mapWrap"><div id="map"></div><div id="cross"></div><div id="here"></div><div id="credit"></div></div>
+<div id="info"><p class="sub">読み込み中…</p></div>
+<script src="https://cdn.jsdelivr.net/npm/mapbox-gl@3.37.1/dist/mapbox-gl.js"></script>
+<script>
+/* @sky-bundle（scripts/build-check.mjs が src/weather.ts から作る。手で直さない） */
+const SKY = (() => {
+'use strict';
+/**
+ * 本物の空：雲（気象衛星ひまわり）・雨雲（気象庁ナウキャスト）・台風（気象庁）・今の天気（アメダス）を地図に重ねるための決めごと。
+ * どれも鍵（APIキー）と料金のいらない公開データで、商用でも使えるもの。予報や過去の予想は扱わない（山田さんの決め）。
+ * 外から読んだ中身はそのまま信じず、ここで形を確かめてから使う。住所はこちらで組み立て、外から来た住所は使わない。
+ *
+ * - 雲：NASA GIBS が配っている、ひまわり（気象庁）の赤外線の画像。夜でも雲が写る。10分ごと。
+ * - 雨雲：気象庁「高解像度降水ナウキャスト」のいちばん新しい観測の1枚（5分ごと）。
+ * - 台風：気象庁の台風情報のうち「今の解析」（中心・強風域・暴風域・これまでの進路）。予報円は描かない。
+ * - 今の天気：気象庁アメダスのいちばん近い観測点の10分間の降水量と気温（雨・雪の演出の切り替えに使う）。
+ *
+ * 気象庁のデータを使うときは「出典：気象庁ホームページ」と、加工して表示していることを地図に書く（SKY_CREDIT）。
+ */
+
+// ---------- 出典 ----------
+
+/** 地図の隅に出す出典。気象庁のコンテンツの利用ルール（出典の明記と、加工したことの明記）に合わせる。 */
+const SKY_CREDIT = '雲：NASA GIBS（ひまわり）／雨雲・台風・アメダス：気象庁ホームページ（I1Iが加工して表示）';
+
+// ---------- 雲（NASA GIBS のひまわり赤外画像） ----------
+
+                             
+                
+                    
+                  
+                     
+ 
+
+/** 試す順番。GIBS の画像の形式はここから確かめられないので、iPhone で読めた方を使う。 */
+const CLOUD_LAYERS                        = [
+  { layer: 'Himawari_AHI_Band13_Clean_Infrared', matrixSet: 'GoogleMapsCompatible_Level6', maxzoom: 6, ext: 'png' },
+  { layer: 'Himawari_AHI_Band13_Clean_Infrared', matrixSet: 'GoogleMapsCompatible_Level6', maxzoom: 6, ext: 'jpg' },
+  { layer: 'Himawari_AHI_Band13_Clean_Infrared', matrixSet: 'GoogleMapsCompatible_Level7', maxzoom: 7, ext: 'png' },
+];
+
+const GIBS_BASE = 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/';
+
+/**
+ * 雲の画像を探す時刻。ひまわりは10分ごとだが、届くまでに時間がかかるので、
+ * 20分前を10分単位に切り下げたところから、10分ずつ前へ count 個（新しい順）。
+ */
+function cloudTimes(now      , count = 12)           {
+  const t = now.getTime();
+  if (!Number.isFinite(t)) return [];
+  const step = 10 * 60 * 1000;
+  const first = Math.floor((t - 20 * 60 * 1000) / step) * step;
+  const out           = [];
+  for (let i = 0; i < count; i++) out.push(new Date(first - i * step).toISOString().slice(0, 16) + ':00Z');
+  return out;
+}
+
+/** 雲の画像の住所（{z}/{y}/{x} は地図の部品が埋める）。time を省くと GIBS の「いちばん新しいもの」。 */
+function cloudTileUrl(c            , time         )         {
+  const when = time && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00Z$/.test(time) ? time + '/' : '';
+  return `${GIBS_BASE}${c.layer}/default/${when}${c.matrixSet}/{z}/{y}/{x}.${c.ext}`;
+}
+
+/**
+ * 赤外の画像は「冷たい（高い雲）ほど白い」。暗いところ（地面・海・低くて暖かい所）を透明にして、
+ * 白いところだけを雲として残す色づけ（Mapbox の raster-color）。
+ */
+/** Mapbox の式（読み取り専用の型にしないのは、Mapbox の型にそのまま渡せるように）。 */
+                                                 
+const CLOUD_COLOR                  = [
+  'interpolate',
+  ['linear'],
+  ['raster-value'],
+  0, 'rgba(255,255,255,0)',
+  0.42, 'rgba(255,255,255,0)',
+  0.6, 'rgba(244,247,250,0.45)',
+  0.78, 'rgba(250,252,255,0.85)',
+  1, 'rgba(255,255,255,0.95)',
+];
+const CLOUD_COLOR_MIX                                   = [0.2126, 0.7152, 0.0722, 0];
+/** 寄るほど薄く（街なかでは雲で地図が隠れないように。そこでは雨・雪の演出で天気を見せる）。 */
+const CLOUD_OPACITY                  = ['interpolate', ['linear'], ['zoom'], 2, 1, 8, 0.75, 11, 0.35, 14, 0];
+
+/** 時刻を確かめた雲の画像の束。 */
+                             
+                                               
+               
+                
+                  
+ 
+
+/**
+ * 雲の画像の時刻を決める。probe(住所) は、その1枚に中身がある（'data'）か、
+ * 空っぽ（'blank'：その時刻はまだ無い）か、読めない（'error'）かを答える。
+ * 日本を含む1枚で、新しい時刻から順に確かめる。どれも無ければ GIBS の「いちばん新しいもの」を試す。
+ */
+async function pickCloudFrame(probe                                                      , now      , deadline         )                             {
+  const late = () => deadline !== undefined && Date.now() > deadline;
+  const where = tileOf(138, 36, 2);
+  for (const layer of CLOUD_LAYERS) {
+    const times = cloudTimes(now, 12);
+    let anyLoaded = false;
+    for (let i = 0; i < times.length; i += 4) {
+      if (late()) return null;
+      const batch = times.slice(i, i + 4);
+      const got = await Promise.all(batch.map((t) => probe(fillTile(cloudTileUrl(layer, t), where)).catch(() => 'error'         )));
+      const t = batch[got.indexOf('data')];
+      if (t) return { time: Date.parse(t), tiles: cloudTileUrl(layer, t), maxzoom: layer.maxzoom };
+      // 1回目の束がどれも読めない（通信が止まっている）なら、残りを試さずにやめる
+      if (i === 0 && got.every((g) => g === 'error')) break;
+      if (got.some((g) => g !== 'error')) anyLoaded = true;
+    }
+    if (anyLoaded && !late() && (await probe(fillTile(cloudTileUrl(layer), where)).catch(() => 'error')) === 'data') {
+      return { time: 0, tiles: cloudTileUrl(layer), maxzoom: layer.maxzoom };
+    }
+  }
+  return null;
+}
+
+/** 画像の大きさ（バイト）で中身を判断する（サーバー側用）。GIBS はまだ無い時刻に小さな空っぽの画像を返す。 */
+function probeBySize(bytes               )                             {
+  if (bytes === null || !Number.isFinite(bytes)) return 'error';
+  return bytes >= 3000 ? 'data' : 'blank';
+}
+
+/** 経度・緯度を含む地図の一枚（z, x, y）。 */
+function tileOf(lng        , lat        , z        )                                      {
+  const n = 2 ** z;
+  const la = Math.max(-85.0511, Math.min(85.0511, lat));
+  const x = Math.min(n - 1, Math.max(0, Math.floor(((lng + 180) / 360) * n)));
+  const r = (la * Math.PI) / 180;
+  const y = Math.min(n - 1, Math.max(0, Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n)));
+  return { z, x, y };
+}
+
+function fillTile(template        , t                                     )         {
+  return template.replace('{z}', String(t.z)).replace('{x}', String(t.x)).replace('{y}', String(t.y));
+}
+
+// ---------- 雨雲（気象庁 高解像度降水ナウキャスト） ----------
+
+const JMA = 'https://www.jma.go.jp/bosai/';
+/** 観測（過去〜今）の時刻の一覧。N2 は予報なので使わない。 */
+const JMA_NOWC_TIMES = JMA + 'jmatile/data/nowc/targetTimes_N1.json';
+/** 雨雲の画像がある段階。これより寄ると地図の部品が引き伸ばして描く。 */
+const RAIN_MIN_ZOOM = 4;
+const RAIN_MAX_ZOOM = 10;
+
+                            
+                    
+               
+                                          
+                
+ 
+
+/** 気象庁の時刻（世界時の "20261220010500"）をミリ秒に。形が違えば NaN。 */
+function jmaTime(s         )         {
+  if (typeof s !== 'string' || !/^\d{14}$/.test(s)) return NaN;
+  const iso = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}Z`;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) + 'Z' === iso.replace(/\.\d+Z$/, 'Z') ? ms : NaN;
+}
+
+/**
+ * ナウキャストの時刻の一覧から、いちばん新しい「観測」（基準時刻＝対象時刻）の雨雲を選ぶ。
+ * 予報（対象時刻が基準時刻より先）は使わない。3時間より古いもの・未来のものは捨てる。
+ */
+function parseNowcastTimes(json         , now       = new Date())                   {
+  if (!Array.isArray(json)) return null;
+  const nowMs = now.getTime();
+  let best                                   = null;
+  for (const e of json.slice(0, 500)) {
+    if (!isObj(e)) continue;
+    const b = e.basetime, v = e.validtime;
+    if (typeof b !== 'string' || b !== v) continue;
+    const els = e.elements;
+    if (Array.isArray(els) && !els.includes('hrpns')) continue;
+    const ms = jmaTime(b);
+    if (!Number.isFinite(ms) || ms > nowMs + 10 * 60 * 1000 || ms < nowMs - 3 * 3600 * 1000) continue;
+    if (!best || ms > best.ms) best = { b: b          , ms };
+  }
+  if (!best) return null;
+  return { time: best.ms, tiles: `${JMA}jmatile/data/nowc/${best.b}/none/${best.b}/surf/hrpns/{z}/{x}/{y}.png` };
+}
+
+// ---------- 台風（気象庁 台風情報の「今の解析」） ----------
+
+const JMA_TC_LIST = JMA + 'typhoon/data/targetTc.json';
+const TYPHOON_MAX = 10;
+
+                               
+                                                  
+               
+                                                
+                        
+                                     
+                   
+                   
+                 
+ 
+
+/** 今の台風（と熱帯低気圧）の一覧。 */
+function parseTyphoonList(json         )                 {
+  if (!Array.isArray(json)) return [];
+  const out                 = [];
+  const seen = new Set        ();
+  for (const e of json.slice(0, 50)) {
+    if (!isObj(e)) continue;
+    const code = e.tropicalCyclone;
+    if (typeof code !== 'string' || !/^[A-Za-z]{0,4}\d{2,8}$/.test(code) || seen.has(code)) continue;
+    seen.add(code);
+    const num = typeof e.typhoonNumber === 'string' && /^\d{4}$/.test(e.typhoonNumber) ? e.typhoonNumber : null;
+    const cat = typeof e.category === 'string' && /^[A-Z]{1,5}$/.test(e.category) ? e.category : '';
+    out.push({ code, number: num, category: cat, issued: parseIso(e.issue) });
+  }
+  return out.slice(0, TYPHOON_MAX);
+}
+
+/** その台風の解析と予報が入った JSON の住所。番号はこちらで確かめた形のものだけ。 */
+function jmaTyphoonUrl(code        )                {
+  if (!/^[A-Za-z]{0,4}\d{2,8}$/.test(code)) return null;
+  return `${JMA}typhoon/data/${code}/forecast.json`;
+}
+
+/** 画面に出す名前（「台風25号」「熱帯低気圧」）。 */
+function typhoonLabel(e                                           )         {
+  if (e.number) return `台風${Number(e.number.slice(2))}号`;
+  return e.category === 'TD' || !e.category ? '熱帯低気圧' : '台風';
+}
+
+                          
+               
+                
+                   
+              
+              
+                              
+               
+ 
+
+                                                                
+                                 
+                  
+                                                                                                                                                        
+                                                                 
+ 
+
+/**
+ * forecast.json から「今の解析」だけを取り出す（中心・強風域・暴風域・これまでの進路）。
+ * 予報（advancedHours が 1 より大きいもの）は捨てる。座標は気象庁の [緯度, 経度] を地図の [経度, 緯度] に直す。
+ */
+function parseTyphoonAnalysis(json         , entry              )                                                          {
+  if (!Array.isArray(json)) return null;
+  // 解析（0）があればそれ、なければ推定（1）
+  const parts = json.slice(0, 100).filter(isObj);
+  const pick = (h        ) => parts.find((p) => p.advancedHours === h && p.part !== 'title' && latLng(p.center));
+  const a = pick(0) ?? pick(1);
+  if (!a) return null;
+  const c = latLng(a.center) ;
+  const label = typhoonLabel(entry);
+  const props = (part             ) => ({ part, code: entry.code, label });
+  const validtime = isObj(a.validtime) ? a.validtime.JST ?? a.validtime.UTC : a.validtime;
+  const typhoon          = { code: entry.code, label, category: entry.category, lng: c[0], lat: c[1], time: parseIso(validtime) };
+  const features                   = [];
+
+  // これまでの進路（台風になる前と後）
+  const track = isObj(a.track) ? a.track : null;
+  if (track) {
+    for (const key of ['preTyphoon', 'typhoon']) {
+      const line = unwrapLine((Array.isArray(track[key]) ? (track[key]             ) : []).slice(0, 2000).map(latLng).filter((p)                => !!p));
+      if (line.length >= 2) features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: line }, properties: props('track') });
+    }
+  }
+  // 強風域（風速15m/s以上）と暴風域（25m/s以上）
+  for (const [key, part] of [['galeWarningArea', 'gale'], ['stormWarningArea', 'storm']]         ) {
+    const ring = areaRing(a[key]);
+    if (ring) features.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [ring] }, properties: props(part) });
+  }
+  features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: props('center') });
+  return { typhoon, features };
+}
+
+/** 進路の線が日付変更線をまたいだら、経度を続けて数える（179 → -179 を 179 → 181 に）。 */
+function unwrapLine(line            )             {
+  const out             = [];
+  let prev                = null;
+  for (const p of line) {
+    let lng = p[0]          ;
+    if (prev !== null) {
+      while (lng - prev > 180) lng -= 360;
+      while (lng - prev < -180) lng += 360;
+    }
+    prev = lng;
+    out.push([lng, p[1]          ]);
+  }
+  return out;
+}
+
+/** 円（中心と半径）または弧の組（[中心, 半径, [始め, 終わり]]…）を、地図に描ける輪（多角形）にする。 */
+function areaRing(area         )                    {
+  if (!isObj(area)) return null;
+  const c = latLng(area.center);
+  const r = area.radius;
+  if (c && isRadius(r)) return typhoonCircle(c, r          );
+  const arcs = Array.isArray(area.arc) ? area.arc.slice(0, 12) : [];
+  const pts             = [];
+  for (const arc of arcs) {
+    if (!Array.isArray(arc) || arc.length < 3) continue;
+    const ac = latLng(arc[0]);
+    const ar = arc[1];
+    const ang = arc[2];
+    if (!ac || !isRadius(ar) || !Array.isArray(ang) || typeof ang[0] !== 'number' || typeof ang[1] !== 'number') continue;
+    let a0 = ang[0], a1 = ang[1];
+    if (!Number.isFinite(a0) || !Number.isFinite(a1)) continue;
+    if (a1 < a0) a1 += 360;
+    if (a1 - a0 > 360) a1 = a0 + 360;
+    const steps = Math.max(2, Math.ceil((a1 - a0) / 6));
+    for (let i = 0; i <= steps; i++) pts.push(destination(ac, ar          , a0 + ((a1 - a0) * i) / steps));
+  }
+  const first = pts[0];
+  if (pts.length < 3 || !first) return null;
+  pts.push(first);
+  return pts;
+}
+
+/** 中心から半径（メートル）の円を64角形で。 */
+function typhoonCircle(c          , radiusM        , steps = 64)             {
+  const out             = [];
+  for (let i = 0; i <= steps; i++) out.push(destination(c, radiusM, (360 * i) / steps));
+  out[steps] = out[0];
+  return out;
+}
+
+/** 中心 [経度, 緯度] から方位（北から時計回りの度）へ距離（メートル）進んだ点。 */
+function destination(c          , distM        , bearingDeg        )           {
+  const R = 6371008.8;
+  const d = distM / R;
+  const b = (bearingDeg * Math.PI) / 180;
+  const la1 = (c[1] * Math.PI) / 180, lo1 = (c[0] * Math.PI) / 180;
+  const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+  const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+  // 経度は中心から続けて数える（日付変更線をまたいでも円が地球の反対側に伸びないように。地図は -180〜180 の外も描ける）
+  return [round5((lo2 * 180) / Math.PI), round5((la2 * 180) / Math.PI)];
+}
+
+// ---------- 今の天気（気象庁アメダス） ----------
+
+const JMA_AMEDAS_LATEST = JMA + 'amedas/data/latest_time.txt';
+const JMA_AMEDAS_TABLE = JMA + 'amedas/const/amedastable.json';
+/** これより遠い観測点しか無ければ「分からない」にする。 */
+const AMEDAS_MAX_KM = 40;
+
+/** latest_time.txt（"2026-12-20T10:00:00+09:00"）から、その時刻の観測値の住所を作る。 */
+function amedasMapUrl(latest         )                {
+  if (typeof latest !== 'string') return null;
+  const m = latest.trim().match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\+09:00$/);
+  if (!m) return null;
+  return `${JMA}amedas/data/map/${m.slice(1).join('')}.json`;
+}
+
+                          
+             
+               
+              
+              
+ 
+
+/** 観測点の一覧（緯度・経度は [度, 分] の形。数ひとつの形も受け付ける）。 */
+function parseAmedasTable(json         )            {
+  if (!isObj(json)) return [];
+  const out            = [];
+  for (const [id, v] of Object.entries(json).slice(0, 5000)) {
+    if (!/^\d{5}$/.test(id) || !isObj(v)) continue;
+    const lat = degMin(v.lat), lng = degMin(v.lon);
+    if (!isLat(lat) || !isLng(lng)) continue;
+    out.push({ id, name: plainText(v.kjName, 20), lat, lng });
+  }
+  return out;
+}
+
+                                              
+/** 天気のマーク。晴れ・曇りは日照（10分間に日が照った分数）で決める。日照を測る点が近くに無ければ unknown。 */
+                                                                                 
+const SKY_ICON_LABEL                          = { sunny: '晴れ', cloudy: 'くもり', night: '夜', rain: '雨', snow: '雪', unknown: '' };
+
+                                 
+                
+                
+                       
+                                           
+                          
+                
+                      
+                  
+                  
+                     
+                    
+               
+ 
+
+/** 観測点ひとつの今の値（測っていないものは null）。 */
+                      
+               
+              
+              
+              
+                   
+              
+                   
+                     
+                   
+                   
+                   
+ 
+
+/** アメダスの観測値（map/{時刻}.json）と観測点の一覧を合わせて、観測点ごとの今の値にする。 */
+function stationObs(map         , stations           )        {
+  if (!isObj(map)) return [];
+  const out        = [];
+  for (const st of stations) {
+    const o = map[st.id];
+    if (!isObj(o)) continue;
+    const ob      = {
+      name: st.name,
+      lat: st.lat,
+      lng: st.lng,
+      t: value(o.temp, -50, 50),
+      h: value(o.humidity, 0, 100),
+      p: value(o.precipitation10m, 0, 50),
+      s: value(o.sun10m, 0, 10),
+    };
+    if (ob.t !== null || ob.h !== null || ob.p !== null) out.push(ob);
+  }
+  return out;
+}
+
+/** 湿度と日照は測る点が少ないので、少し遠くまで探す。 */
+const AMEDAS_EXTRA_KM = 80;
+
+/**
+ * いちばん近い観測点（降水量を測っているところ）の今の値から、雨・雪・降っていないを決める。
+ * 雪は気温1.5℃以下で降っているとき。気温・湿度・日照は、それを測っているいちばん近い点の値を使う。
+ */
+function weatherFromObs(obs       , at                              , time        )                        {
+  if (!isLat(at.lat) || !isLng(at.lng)) return null;
+  const byDist = obs
+    .map((o) => ({ o, d: kmBetween(at, o) }))
+    .filter((x) => x.d <= AMEDAS_EXTRA_KM)
+    .sort((a, b) => a.d - b.d);
+  const near = (key                       , maxKm        ) => byDist.find((x) => x.d <= maxKm && x.o[key] !== null);
+  const rainAt = near('p', AMEDAS_MAX_KM);
+  if (!rainAt) return null;
+  const mm = rainAt.o.p          ;
+  const tAt = near('t', AMEDAS_MAX_KM);
+  const temp = tAt ? (tAt.o.t          ) : null;
+  const hAt = near('h', AMEDAS_EXTRA_KM);
+  const sAt = near('s', AMEDAS_EXTRA_KM);
+  const falling = mm > 0;
+  const snow = falling && temp !== null && temp <= 1.5;
+  const kind          = !falling ? 'dry' : snow ? 'snow' : 'rain';
+  const strong = mm >= 3; // 10分で3mm ≒ 1時間18mm
+  const label = kind === 'dry' ? '降っていない' : kind === 'snow' ? (strong ? '強い雪' : '雪') : strong ? '強い雨' : '雨';
+  const when = Number.isFinite(time) && time > 0 ? time : 0;
+  let icon         ;
+  if (kind !== 'dry') icon = kind;
+  else {
+    const el = when ? sunElevation(at, when) : NaN;
+    const sun = sAt ? (sAt.o.s          ) : null;
+    if (el < -2) icon = 'night';
+    else if (sun === null || !(el >= -2)) icon = 'unknown';
+    else if (sun >= 3) icon = 'sunny';
+    // 日の出・日の入りのころは晴れていても日照が0になるので、曇りとは言わない
+    else icon = el < 3 ? 'unknown' : 'cloudy';
+  }
+  return {
+    kind,
+    label,
+    tempC: temp === null ? null : Math.round(temp * 10) / 10,
+    humidity: hAt ? Math.round(hAt.o.h          ) : null,
+    icon,
+    rain10m: mm,
+    station: rainAt.o.name,
+    distanceKm: Math.round(rainAt.d * 10) / 10,
+    time: when,
+  };
+}
+
+/** 互換用：観測値と観測点の一覧から直接。 */
+function nearestWeather(map         , stations           , at                              , time        )                        {
+  return weatherFromObs(stationObs(map, stations), at, time);
+}
+
+/** 太陽の高さ（度）。夜かどうかを決めるだけなので、数分のずれは気にしない簡単な式。 */
+function sunElevation(at                              , ms        )         {
+  const d = new Date(ms);
+  const start = Date.UTC(d.getUTCFullYear(), 0, 1);
+  const day = Math.floor((ms - start) / 86400000) + 1;
+  const decl = 23.44 * Math.sin(((2 * Math.PI) / 365) * (284 + day));
+  const hours = d.getUTCHours() + d.getUTCMinutes() / 60 + at.lng / 15;
+  const ha = 15 * (hours - 12);
+  const r = Math.PI / 180;
+  const sinEl = Math.sin(at.lat * r) * Math.sin(decl * r) + Math.cos(at.lat * r) * Math.cos(decl * r) * Math.cos(ha * r);
+  return Math.asin(Math.max(-1, Math.min(1, sinEl))) / r;
+}
+
+// ---------- 気温の色分け地図（サーモグラフィー） ----------
+
+/** 送るときの形: [経度, 緯度, 気温, 湿度, 降水10分, 日照10分, 名前]（無いものは null）。 */
+                                                                                                          
+                           
+       
+                    
+               
+                 
+                 
+ 
+const OBS_MAX = 3000;
+
+function toObsField(obs       , time        )           {
+  const r1 = (v               ) => (v === null ? null : Math.round(v * 10) / 10);
+  return {
+    v: 1,
+    time: Number.isFinite(time) ? time : 0,
+    rows: obs.slice(0, OBS_MAX).map((o) => [Math.round(o.lng * 1000) / 1000, Math.round(o.lat * 1000) / 1000, r1(o.t), r1(o.h), r1(o.p), r1(o.s), o.name]),
+    credit: SKY_CREDIT,
+  };
+}
+
+/** サーバーから届いた観測の一覧を確かめる（アプリ側用）。形の違う行は捨てる。 */
+function parseObsField(json         )                                      {
+  if (!isObj(json) || json.v !== 1 || !Array.isArray(json.rows)) return null;
+  const n = (v         , lo        , hi        ) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : null);
+  const obs        = [];
+  for (const r of json.rows.slice(0, OBS_MAX)) {
+    if (!Array.isArray(r) || r.length < 7 || !isLng(r[0]) || !isLat(r[1])) continue;
+    const o      = { lng: r[0], lat: r[1], t: n(r[2], -50, 50), h: n(r[3], 0, 100), p: n(r[4], 0, 50), s: n(r[5], 0, 10), name: plainText(r[6], 20) };
+    if (o.t !== null || o.h !== null || o.p !== null) obs.push(o);
+  }
+  return { time: num(json.time), obs };
+}
+
+/** 気温の点を地図に描ける形（GeoJSON）に。 */
+function thermoPoints(obs       )                                                                                                                                                {
+  return {
+    type: 'FeatureCollection',
+    features: obs.filter((o) => o.t !== null).map((o) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [o.lng, o.lat] }, properties: { t: o.t           } })),
+  };
+}
+
+/** 気温の色（寒い＝青紫 → 暑い＝赤）。 */
+const THERMO_COLOR                  = [
+  'interpolate', ['linear'], ['get', 't'],
+  -15, '#3b0f70', -5, '#2c7bb6', 0, '#00a6ca', 5, '#00ccbc', 10, '#90eb9d', 15, '#f9d057', 20, '#f29e2e', 25, '#e76818', 30, '#d7191c', 35, '#8b0000',
+];
+/** 観測点どうしの間（約20〜25km）が埋まるように、寄るほど丸を大きく（画面上の点の大きさ）。 */
+const THERMO_RADIUS                  = ['interpolate', ['exponential', 2], ['zoom'], 3, 2, 10, 225, 12, 400];
+/** 気温の点の GeoJSON の細かさの上限（大きな丸が画面の外の点の分まで欠けずに描かれるように、粗い区切りを使い回す）。 */
+const THERMO_SOURCE_MAXZOOM = 6;
+/** 寄りすぎたら薄く（街の中では地図が見えるように）。 */
+const THERMO_OPACITY                  = ['interpolate', ['linear'], ['zoom'], 3, 0.55, 9, 0.5, 12, 0.25];
+/** 丸のふちをぼかして、つながった色の面に見せる。 */
+const THERMO_BLUR = 1;
+
+/** 地図の雨・雪の演出（Mapbox の setRain / setSnow）のどれを出すか。 */
+function particlesFor(kind                            )                            {
+  return kind === 'rain' ? 'rain' : kind === 'snow' ? 'snow' : 'clear';
+}
+
+/**
+ * 天気を聞く場所は 0.1度（約10km）に丸める。天気にはそれで足り、
+ * サーバーに細かい場所を渡さずにすむ（同じ升目の人どうしで答えを使い回せる）。
+ */
+function weatherPoint(lat        , lng        )                                      {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90) return null;
+  const r = (v        ) => Math.round(v * 10) / 10;
+  // 先に丸めてから -180〜180 に収める（179.96 が 180.0 になってサーバーに断られないように。180 は -180 として扱う）
+  const wrapped = ((((r(lng) + 180) % 360) + 360) % 360) - 180;
+  return { lat: r(lat) || 0, lng: r(wrapped) || 0 };
+}
+
+// ---------- まとめて読む（サーバーでも確認ページでも同じ手順） ----------
+
+/** 読めなかった部分の名前（確認ページの「データの形の確認」に出す）。 */
+                                                                                      
+const PROBLEMS               = ['clouds', 'rain', 'typhoon_list', 'typhoon_shape', 'now'];
+
+                         
+       
+                     
+             
+                            
+                         
+                      
+                                                                           
+                             
+                                             
+                         
+                 
+ 
+
+/** 外から読む道具。どれも読めなければ例外を投げる。 */
+                          
+                                      
+                                     
+                     
+                                                          
+ 
+
+/** 観測点の一覧は変わらないので、一度読んだら使い回す（呼ぶ側が持つ）。 */
+                           
+                       
+ 
+
+/** みんなで共通の部分（雲・雨雲・台風）。場所によらないので、サーバーは時間で区切って使い回せる。 */
+                                            
+
+async function settle   (p                  )                    {
+  try {
+    return await p();
+  } catch {
+    return null;
+  }
+}
+
+/** 雲・雨雲・台風を読む。ひとつ読めなくても、ほかは出す。deadline（ミリ秒の時刻）を過ぎたら雲の時刻探しをやめる。 */
+async function loadSharedSky(f         , now      , deadline         )                     {
+  const [clouds, rain, ty] = await Promise.all([
+    settle(() => pickCloudFrame((u) => f.probe(u), now, deadline)),
+    settle(async () => parseNowcastTimes(await f.json(JMA_NOWC_TIMES), now)),
+    settle(() => loadTyphoons(f)),
+  ]);
+  const problems               = [];
+  if (!clouds) problems.push('clouds');
+  if (!rain) problems.push('rain');
+  if (!ty) problems.push('typhoon_list');
+  else if (ty.failed > 0) problems.push('typhoon_shape');
+  return {
+    v: 1,
+    at: now.getTime(),
+    clouds,
+    rain,
+    typhoons: ty?.typhoons ?? [],
+    typhoonShapes: { type: 'FeatureCollection', features: ty?.features ?? [] },
+    problems,
+    credit: SKY_CREDIT,
+  };
+}
+
+/** アメダスの今の値（全観測点）を読む。 */
+async function loadObs(f         , cache          )                                               {
+  const latest = await f.text(JMA_AMEDAS_LATEST);
+  const url = amedasMapUrl(latest);
+  if (!url) return null;
+  if (!cache.stations?.length) cache.stations = parseAmedasTable(await f.json(JMA_AMEDAS_TABLE));
+  return { time: parseIso(latest.trim()), obs: stationObs(await f.json(url), cache.stations) };
+}
+
+/** 共通の部分に、その場所の今の天気を足す。 */
+async function addNow(shared           , f         , at                                     , cache          )                  {
+  const p = at ? weatherPoint(at.lat, at.lng) : null;
+  let now                        = null;
+  const problems = [...shared.problems];
+  if (p) {
+    const o = await settle(() => loadObs(f, cache));
+    if (o) now = weatherFromObs(o.obs, p, o.time);
+    else problems.push('now');
+  }
+  return { ...shared, now, problems };
+}
+
+/** 雲・雨雲・台風・今の天気をまとめて読む。ひとつ読めなくても、ほかは出す。 */
+async function loadSky(f         , at                                     , now      , cache           = {}, deadline         )                  {
+  return addNow(await loadSharedSky(f, now, deadline), f, at, cache);
+}
+
+async function loadTyphoons(f         )                                                                               {
+  const list = parseTyphoonList(await f.json(JMA_TC_LIST));
+  const got = await Promise.all(
+    list.map(async (e) => {
+      const url = jmaTyphoonUrl(e.code);
+      if (!url) return null;
+      let json         ;
+      try {
+        json = await f.json(url);
+      } catch {
+        return null; // 詳しい情報がまだ無い熱帯低気圧などは読めないことがある（読めないのは「形の違い」ではない）
+      }
+      return parseTyphoonAnalysis(json, e) ?? 'bad';
+    }),
+  );
+  const ok = got.filter((g)                                                            => !!g && g !== 'bad');
+  // 読めたのに形が違って取り出せなかったものを数える（本物の形が見本と違ったら、ここで分かる）
+  return { typhoons: ok.map((g) => g.typhoon), features: ok.flatMap((g) => g.features), failed: got.filter((g) => g === 'bad').length };
+}
+
+/** サーバーへの問い合わせに付ける場所（0.1度に丸めた値だけを送る。細かい場所は端末から出さない）。 */
+function weatherQuery(lat        , lng        )                {
+  const p = weatherPoint(lat, lng);
+  return p ? `lat=${p.lat.toFixed(1)}&lng=${p.lng.toFixed(1)}` : null;
+}
+
+/** サーバー側：0.1度に丸めた形の値だけを受け付ける（細かい場所がログに残らないように、端末で丸めてから送る約束）。 */
+function readWeatherQuery(lat               , lng               )                                              {
+  if (lat === null && lng === null) return null;
+  const ok = (v               ) => v !== null && /^-?\d{1,3}(\.\d)?$/.test(v);
+  if (!ok(lat) || !ok(lng)) return 'bad';
+  const p = weatherPoint(Number(lat), Number(lng));
+  return p && p.lat === Number(lat) && p.lng === Number(lng) ? p : 'bad';
+}
+
+/**
+ * サーバーから届いた SkyNow を確かめる（アプリ側用）。住所は決まった場所で始まるものだけ、
+ * 数は範囲の中だけ、文字は短い普通の文字だけを通す。形が違う部分は null や空にする。
+ */
+function parseSkyNow(json         )                {
+  if (!isObj(json) || json.v !== 1) return null;
+  const at = typeof json.at === 'number' && Number.isFinite(json.at) ? json.at : 0;
+  const c = isObj(json.clouds) ? json.clouds : null;
+  const clouds                    =
+    c && typeof c.tiles === 'string' && c.tiles.startsWith(GIBS_BASE) && safeTemplate(c.tiles) && typeof c.maxzoom === 'number' && [6, 7].includes(c.maxzoom)
+      ? { tiles: c.tiles, maxzoom: c.maxzoom, time: num(c.time) }
+      : null;
+  const r = isObj(json.rain) ? json.rain : null;
+  const rain                   =
+    r && typeof r.tiles === 'string' && /^https:\/\/www\.jma\.go\.jp\/bosai\/jmatile\/data\/nowc\/\d{14}\/none\/\d{14}\/surf\/hrpns\/\{z\}\/\{x\}\/\{y\}\.png$/.test(r.tiles)
+      ? { tiles: r.tiles, time: num(r.time) }
+      : null;
+  const typhoons            = (Array.isArray(json.typhoons) ? json.typhoons.slice(0, TYPHOON_MAX) : [])
+    .filter(isObj)
+    .filter((t) => isLng(t.lng) && isLat(t.lat) && typeof t.code === 'string')
+    .map((t) => ({ code: plainText(t.code, 16), label: plainText(t.label, 20), category: plainText(t.category, 5), lng: t.lng          , lat: t.lat          , time: num(t.time) }));
+  const shapes = isObj(json.typhoonShapes) && Array.isArray(json.typhoonShapes.features) ? json.typhoonShapes.features : [];
+  const features                   = [];
+  for (const g of shapes.slice(0, 200)) {
+    if (!isObj(g) || !isObj(g.geometry) || !isObj(g.properties)) continue;
+    const part = g.properties.part;
+    if (part !== 'center' && part !== 'track' && part !== 'gale' && part !== 'storm') continue;
+    const geo = cleanGeometry(g.geometry);
+    if (!geo) continue;
+    features.push({ type: 'Feature', geometry: geo, properties: { part, code: plainText(g.properties.code, 16), label: plainText(g.properties.label, 20) } });
+  }
+  const n = isObj(json.now) ? json.now : null;
+  const now                        =
+    n && (n.kind === 'dry' || n.kind === 'rain' || n.kind === 'snow')
+      ? {
+          kind: n.kind,
+          label: plainText(n.label, 12),
+          tempC: typeof n.tempC === 'number' && n.tempC > -60 && n.tempC < 60 ? n.tempC : null,
+          humidity: typeof n.humidity === 'number' && n.humidity >= 0 && n.humidity <= 100 ? n.humidity : null,
+          icon: typeof n.icon === 'string' && Object.prototype.hasOwnProperty.call(SKY_ICON_LABEL, n.icon) ? (n.icon           ) : 'unknown',
+          rain10m: typeof n.rain10m === 'number' && n.rain10m >= 0 && n.rain10m < 100 ? n.rain10m : 0,
+          station: plainText(n.station, 20),
+          distanceKm: typeof n.distanceKm === 'number' && n.distanceKm >= 0 && n.distanceKm <= AMEDAS_MAX_KM ? n.distanceKm : 0,
+          time: num(n.time),
+        }
+      : null;
+  const problems = (Array.isArray(json.problems) ? json.problems : []).filter((x)                  => PROBLEMS.includes(x              ));
+  return { v: 1, at, clouds, rain, typhoons, typhoonShapes: { type: 'FeatureCollection', features }, now, problems, credit: SKY_CREDIT };
+}
+
+function cleanGeometry(g                         )                                    {
+  // 日付変更線をまたぐ形は経度が -180〜180 の外に出るので、ここだけ ±360 まで通す
+  const pos = (v         )                  => (Array.isArray(v) && v.length >= 2 && typeof v[0] === 'number' && Number.isFinite(v[0]) && Math.abs(v[0]) <= 360 && isLat(v[1]) ? [v[0], v[1]          ] : null);
+  const line = (v         , min        )                    => {
+    if (!Array.isArray(v) || v.length < min || v.length > 5000) return null;
+    const out = v.map(pos);
+    return out.every((p) => p) ? (out              ) : null;
+  };
+  if (g.type === 'Point') {
+    const p = pos(g.coordinates);
+    return p ? { type: 'Point', coordinates: p } : null;
+  }
+  if (g.type === 'LineString') {
+    const l = line(g.coordinates, 2);
+    return l ? { type: 'LineString', coordinates: l } : null;
+  }
+  if (g.type === 'Polygon' && Array.isArray(g.coordinates) && g.coordinates.length === 1) {
+    const r = line(g.coordinates[0], 4);
+    return r ? { type: 'Polygon', coordinates: [r] } : null;
+  }
+  return null;
+}
+
+// ---------- 小さな道具 ----------
+
+function isObj(v         )                               {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+function isLng(v         )              {
+  return typeof v === 'number' && Number.isFinite(v) && v >= -180 && v <= 180;
+}
+function isLat(v         )              {
+  return typeof v === 'number' && Number.isFinite(v) && v >= -90 && v <= 90;
+}
+function isRadius(v         )          {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 3_000_000;
+}
+function num(v         )         {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+}
+/** 気象庁の [緯度, 経度]（文字の数も受け付ける）を地図の [経度, 緯度] に。 */
+function latLng(v         )                  {
+  if (!Array.isArray(v) || v.length < 2) return null;
+  const lat = typeof v[0] === 'string' ? Number(v[0]) : v[0];
+  const lng = typeof v[1] === 'string' ? Number(v[1]) : v[1];
+  if (!isLat(lat) || !isLng(lng)) return null;
+  return [round5(lng), round5(lat)];
+}
+/** [度, 分] を度に。数ひとつならそのまま。 */
+function degMin(v         )         {
+  if (typeof v === 'number') return v;
+  if (Array.isArray(v) && typeof v[0] === 'number' && typeof v[1] === 'number' && v[1] >= 0 && v[1] < 60) return round5(v[0] + v[1] / 60);
+  return NaN;
+}
+/** アメダスの値 [値, 品質]。品質が 0（正常）で範囲内のときだけ値を返す。 */
+function value(v         , lo        , hi        )                {
+  if (!Array.isArray(v) || typeof v[0] !== 'number' || !Number.isFinite(v[0])) return null;
+  if (v.length > 1 && v[1] !== 0) return null;
+  return v[0] >= lo && v[0] <= hi ? v[0] : null;
+}
+function kmBetween(a                              , b                              )         {
+  const r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371.0088 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+/** 時差の印つきの時刻（"2026-12-20T10:00:00+09:00"）だけを読む。印が無いものは読まない（端末の時刻として読むとずれるため）。 */
+function parseIso(v         )         {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v.trim())) return 0;
+  const ms = Date.parse(v.trim());
+  return Number.isFinite(ms) ? ms : 0;
+}
+function round5(v        )         {
+  return Math.round(v * 1e5) / 1e5;
+}
+/** {z} {x} {y} 以外に置き換え記号や変な文字が無い住所か。 */
+function safeTemplate(s        )          {
+  return s.length < 300 && /^https:\/\/[A-Za-z0-9._~\-/:{}]+\.(png|jpg)$/.test(s) && s.replace(/\{[zxy]\}/g, '').indexOf('{') < 0 && !s.includes('..');
+}
+/** 外から来た文字を、表示してよい短い普通の文字にする（制御文字を消し、長さを切る）。 */
+function plainText(v         , max        )         {
+  if (typeof v !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  const s = v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+  return [...s].slice(0, max).join('');
+}
+
+return { SKY_CREDIT, CLOUD_LAYERS, GIBS_BASE, cloudTimes, cloudTileUrl, CLOUD_COLOR, CLOUD_COLOR_MIX, CLOUD_OPACITY, pickCloudFrame, probeBySize, tileOf, fillTile, JMA, JMA_NOWC_TIMES, RAIN_MIN_ZOOM, RAIN_MAX_ZOOM, jmaTime, parseNowcastTimes, JMA_TC_LIST, TYPHOON_MAX, parseTyphoonList, jmaTyphoonUrl, typhoonLabel, parseTyphoonAnalysis, unwrapLine, typhoonCircle, destination, JMA_AMEDAS_LATEST, JMA_AMEDAS_TABLE, AMEDAS_MAX_KM, amedasMapUrl, parseAmedasTable, SKY_ICON_LABEL, stationObs, AMEDAS_EXTRA_KM, weatherFromObs, nearestWeather, sunElevation, OBS_MAX, toObsField, parseObsField, thermoPoints, THERMO_COLOR, THERMO_RADIUS, THERMO_SOURCE_MAXZOOM, THERMO_OPACITY, THERMO_BLUR, particlesFor, weatherPoint, loadSharedSky, loadObs, addNow, loadSky, weatherQuery, readWeatherQuery, parseSkyNow, parseIso };
+})();
+const SAMPLE = {"typhoons":[{"code":"TC2628","label":"台風（見本）","category":"TY","lng":135.2,"lat":26.1,"time":1797724800000}],"shapes":{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[[140,18],[138.5,20],[137.6,21.5]]},"properties":{"part":"track","code":"TC2628","label":"台風（見本）"}},{"type":"Feature","geometry":{"type":"LineString","coordinates":[[137.6,21.5],[136.4,24],[135.2,26.1]]},"properties":{"part":"track","code":"TC2628","label":"台風（見本）"}},{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[135.2,30.5966],[135.68415,30.57426],[136.16316,30.50749],[136.63196,30.39699],[137.08562,30.24395],[137.51944,30.04998],[137.92896,29.81713],[138.31007,29.54785],[138.65903,29.24493],[138.97249,28.91152],[139.24754,28.55101],[139.48174,28.16706],[139.67311,27.76354],[139.82012,27.34446],[139.92175,26.91395],[139.97739,26.47621],[139.98692,26.03548],[139.95064,25.59598],[139.86926,25.16189],[139.74389,24.73731],[139.57604,24.32622],[139.36753,23.93244],[139.12055,23.55962],[138.83758,23.2112],[138.52137,22.89036],[138.17496,22.60004],[137.80159,22.34288],[137.40473,22.12122],[136.98801,21.937060000000002],[136.55523,21.79208],[136.11029,21.68757],[135.65719,21.62449],[135.2,21.6034],[134.74281,21.62449],[134.28971,21.68757],[133.84477,21.79208],[133.41199,21.937060000000002],[132.99527,22.12122],[132.59841,22.34288],[132.22504,22.60004],[131.87863,22.89036],[131.56242,23.2112],[131.27945,23.55962],[131.03247,23.93244],[130.82396,24.32622],[130.65611,24.73731],[130.53074,25.16189],[130.44936,25.59598],[130.41308,26.03548],[130.42261,26.47621],[130.47825,26.91395],[130.57988,27.34446],[130.72689,27.76354],[130.91826,28.16706],[131.15246,28.55101],[131.42751,28.91152],[131.74097,29.24493],[132.08993,29.54785],[132.47104,29.81713],[132.88056,30.04998],[133.31438,30.24395],[133.76804,30.39699],[134.23684,30.50749],[134.71585,30.57426],[135.2,30.5966]]]},"properties":{"part":"gale","code":"TC2628","label":"台風（見本）"}},{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[133.8344,27.36652],[133.98359,27.49359],[134.14648,27.6053],[134.32126,27.70039],[134.50598,27.7778],[134.69857,27.83663],[134.89685,27.87623],[135.09856,27.89615],[135.30144,27.89615],[135.50315,27.87623],[135.70143,27.83663],[135.89402,27.7778],[136.07874,27.70039],[136.25352,27.6053],[136.41641,27.49359],[136.5656,27.36652],[136.69946,27.22552],[136.81652,27.07218],[136.91554,26.90821],[136.99548,26.73544],[137.05551,26.55578],[137.09505,26.37123],[137.11374,26.18381],[137.11144,25.99559],[137.08825,25.80862],[137.04451,25.62494],[136.98076,25.44655],[136.89774,25.27538],[136.79642,25.11328],[136.67793,24.96199],[136.5436,24.82315],[136.20967,25.14328],[136.09808,25.0494],[135.97684,24.96697],[135.84727,24.89688],[135.71076,24.83989],[135.56878,24.79661],[135.42286,24.76749],[135.27455,24.75285],[135.12545,24.75285],[134.97714,24.76749],[134.83122,24.79661],[134.68924,24.83989],[134.55273,24.89688],[134.42316,24.96697],[134.30192,25.0494],[134.19033,25.14328],[134.08961,25.24762],[134.00086,25.36127],[133.92506,25.48302],[133.86306,25.61156],[133.81558,25.74548],[133.78315,25.88333],[133.76618,26.02361],[133.76489,26.1648],[133.77933,26.30533],[133.80939,26.44368],[133.85478,26.57831],[133.91505,26.70775],[133.98955,26.83055],[134.0775,26.94536],[134.17795,27.05091],[133.8344,27.36652]]]},"properties":{"part":"storm","code":"TC2628","label":"台風（見本）"}},{"type":"Feature","geometry":{"type":"Point","coordinates":[135.2,26.1]},"properties":{"part":"center","code":"TC2628","label":"台風（見本）"}}]}};
+</script>
+<script>
+'use strict';
+const KEY = 'i1i-preview-mapbox-token';
+const PREF = 'i1i-weather-check';
+const $ = (id) => document.getElementById(id);
+const pref = (() => { try { return Object.assign({ clouds: true, rain: true, typhoon: true, fx: true, thermo: false }, JSON.parse(localStorage.getItem(PREF) || '{}')); } catch { return { clouds: true, rain: true, typhoon: true, fx: true, thermo: false }; } })();
+let sample = false;
+let sky = null, skyErr = {}, map = null, ready = false, cache = {}, obs = null, busy = false;
+const ICON = { sunny: '☀️', cloudy: '☁️', night: '🌙', rain: '🌧️', snow: '❄️', unknown: '🌡️' };
+
+function jst(ms) {
+  if (!ms) return '最新';
+  const d = new Date(ms + 9 * 3600 * 1000);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${d.getUTCHours()}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+
+async function req(url) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.text();
+  } finally { clearTimeout(t); }
+}
+// どこで読めなかったかを記録する（データの形の確認用）
+function tracked(name, p) { return p.then((v) => { delete skyErr[name]; return v; }, (e) => { skyErr[name] = String(e && e.message || e); throw e; }); }
+function nameOf(url) {
+  if (url.includes('nowc')) return '雨雲';
+  if (url.includes('typhoon')) return '台風';
+  if (url.includes('amedas')) return 'アメダス';
+  return url;
+}
+const fetcher = {
+  json: (u) => tracked(nameOf(u), req(u).then((t) => JSON.parse(t))),
+  text: (u) => tracked(nameOf(u), req(u)),
+  probe: (u) => new Promise((resolve) => {
+    const img = new Image();
+    let done = false;
+    const end = (v) => { if (!done) { done = true; clearTimeout(t); resolve(v); } };
+    const t = setTimeout(() => end('error'), 12000);
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+    img.onerror = () => end('error');
+    img.onload = () => {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = 32; cv.height = 32;
+        const ctx = cv.getContext('2d');
+        ctx.drawImage(img, 0, 0, 32, 32);
+        const d = ctx.getImageData(0, 0, 32, 32).data;
+        let lo = 255, hi = 0;
+        for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 16) continue; const v = (d[i] + d[i + 1] + d[i + 2]) / 3; if (v < lo) lo = v; if (v > hi) hi = v; }
+        end(hi - lo > 24 ? 'data' : 'blank');
+      } catch { end('data'); }
+    };
+    img.src = u;
+  }),
+};
+
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  drawInfo('読み込み中…');
+  try {
+    const [shared, o] = await Promise.all([
+      SKY.loadSharedSky(fetcher, new Date(), Date.now() + 30000),
+      SKY.loadObs(fetcher, cache).catch(() => null),
+    ]);
+    obs = o;
+    sky = Object.assign({}, shared, { now: null, problems: shared.problems.slice() });
+    if (!o) sky.problems.push('now');
+  } catch (e) { skyErr['全体'] = String(e); }
+  busy = false;
+  updateHere();
+  apply();
+  drawInfo();
+}
+
+// 地図を動かすと、真ん中の気温・湿度・天気マークがすぐ変わる（全国の観測値は5分ごとに一度だけ読む。動かしても通信しない）
+let hereFrame = 0;
+function updateHere() {
+  if (!sky) return;
+  const c = map ? map.getCenter() : { lat: 35.68, lng: 139.77 };
+  const p = SKY.weatherPoint(c.lat, c.lng);
+  const before = sky.now;
+  sky.now = obs && p ? SKY.weatherFromObs(obs.obs, p, obs.time) : null;
+  drawHere();
+  const n = sky.now;
+  if ((n ? n.kind : null) !== (before ? before.kind : null)) apply(); // 雨・雪の演出を切り替える
+  if (JSON.stringify(n) !== JSON.stringify(before)) drawInfo(); // 下の欄の「今の天気」も合わせる
+}
+function onMove() {
+  if (hereFrame) return;
+  hereFrame = requestAnimationFrame(() => { hereFrame = 0; updateHere(); });
+}
+function drawHere() {
+  const box = $('here');
+  if (!map) return;
+  box.style.display = 'block';
+  $('cross').style.display = 'block';
+  box.replaceChildren();
+  const n = sky && sky.now;
+  if (!n) { box.append(el('div', obs ? '近くに観測点なし' : 'アメダスを読めませんでした', 'sub')); return; }
+  const top = el('div');
+  top.append(el('span', ICON[n.icon] + ' '), el('b', n.tempC != null ? n.tempC + '℃' : '--℃'));
+  box.append(top);
+  box.append(el('div', `湿度 ${n.humidity != null ? n.humidity + '%' : '--'}${n.icon !== 'unknown' ? '・' + SKY.SKY_ICON_LABEL[n.icon] : ''}`));
+  box.append(el('div', `${n.station}（約${n.distanceKm}km）${jst(n.time)}`, 'sub'));
+}
+
+// 地図の部品は知らない項目を嫌うので、何を出しているかはここで覚える
+const shown = {};
+function setSource(id, key, def) {
+  const src = map.getSource(id);
+  if (src && shown[id] === key) return false;
+  if (src) drop(id);
+  map.addSource(id, def);
+  shown[id] = key;
+  return true;
+}
+function drop(id) {
+  delete shown[id];
+  if (!map.getSource(id)) return;
+  map.getStyle().layers.filter((l) => l.source === id).forEach((l) => map.removeLayer(l.id));
+  map.removeSource(id);
+}
+
+function apply() {
+  if (!ready || !map) return;
+  // 雲
+  if (pref.clouds && sky && sky.clouds) {
+    const ck = sky.clouds.time ? sky.clouds.tiles : sky.clouds.tiles + '|' + sky.at; // 時刻なし（最新）の画像は読み直すたびに入れ直す
+    if (setSource('w-clouds', ck, { type: 'raster', tiles: [sky.clouds.tiles], tileSize: 256, maxzoom: sky.clouds.maxzoom })) {
+      map.addLayer({ id: 'w-clouds', type: 'raster', source: 'w-clouds', slot: 'middle',
+        paint: { 'raster-color': SKY.CLOUD_COLOR, 'raster-color-mix': SKY.CLOUD_COLOR_MIX, 'raster-color-range': [0, 1], 'raster-opacity': SKY.CLOUD_OPACITY, 'raster-fade-duration': 300 } },
+        map.getLayer('w-rain') ? 'w-rain' : undefined); // 雲は雨雲の下
+    }
+  } else drop('w-clouds');
+  // 気温の色（サーモグラフィー）。雲と雨雲の下
+  if (pref.thermo && obs && obs.obs.length) {
+    if (setSource('w-thermo', 'obs:' + obs.time, { type: 'geojson', data: SKY.thermoPoints(obs.obs), maxzoom: SKY.THERMO_SOURCE_MAXZOOM })) {
+      const below = map.getLayer('w-clouds') ? 'w-clouds' : map.getLayer('w-rain') ? 'w-rain' : undefined;
+      map.addLayer({ id: 'w-thermo', type: 'circle', source: 'w-thermo', slot: 'middle',
+        paint: { 'circle-color': SKY.THERMO_COLOR, 'circle-radius': SKY.THERMO_RADIUS, 'circle-blur': SKY.THERMO_BLUR, 'circle-opacity': SKY.THERMO_OPACITY, 'circle-pitch-alignment': 'map' } }, below);
+    }
+  } else drop('w-thermo');
+  // 雨雲（雲の上）
+  if (pref.rain && sky && sky.rain) {
+    if (setSource('w-rain', sky.rain.tiles, { type: 'raster', tiles: [sky.rain.tiles], tileSize: 256, minzoom: SKY.RAIN_MIN_ZOOM, maxzoom: SKY.RAIN_MAX_ZOOM })) {
+      map.addLayer({ id: 'w-rain', type: 'raster', source: 'w-rain', slot: 'middle', paint: { 'raster-opacity': 0.75, 'raster-fade-duration': 300 } });
+    }
+  } else drop('w-rain');
+  // 台風（本物が無いときは「見本」を押すと見本を出す）
+  const shapes = sample ? SAMPLE.shapes : sky ? sky.typhoonShapes : null;
+  if (pref.typhoon && shapes && shapes.features.length) {
+    const key = (sample ? 'sample:' : '') + JSON.stringify(shapes);
+    if (setSource('w-typhoon', key, { type: 'geojson', data: shapes })) {
+      const f = (p) => ['==', ['get', 'part'], p];
+      map.addLayer({ id: 'w-gale', type: 'fill', source: 'w-typhoon', slot: 'top', filter: f('gale'), paint: { 'fill-color': '#f2c94c', 'fill-opacity': 0.18 } });
+      map.addLayer({ id: 'w-gale-line', type: 'line', source: 'w-typhoon', slot: 'top', filter: f('gale'), paint: { 'line-color': '#d4a017', 'line-width': 1.5 } });
+      map.addLayer({ id: 'w-storm', type: 'fill', source: 'w-typhoon', slot: 'top', filter: f('storm'), paint: { 'fill-color': '#e5484d', 'fill-opacity': 0.25 } });
+      map.addLayer({ id: 'w-storm-line', type: 'line', source: 'w-typhoon', slot: 'top', filter: f('storm'), paint: { 'line-color': '#c8372d', 'line-width': 1.5 } });
+      map.addLayer({ id: 'w-track', type: 'line', source: 'w-typhoon', slot: 'top', filter: f('track'), paint: { 'line-color': '#6b4fbb', 'line-width': 2, 'line-dasharray': [2, 1.5] } });
+      map.addLayer({ id: 'w-center', type: 'circle', source: 'w-typhoon', slot: 'top', filter: f('center'), paint: { 'circle-color': '#c8372d', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+      map.addLayer({ id: 'w-center-label', type: 'symbol', source: 'w-typhoon', slot: 'top', filter: f('center'),
+        layout: { 'text-field': ['get', 'label'], 'text-size': 13, 'text-offset': [0, -1.3], 'text-anchor': 'bottom' }, paint: { 'text-color': '#16181d', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
+    }
+  } else drop('w-typhoon');
+  // 雨・雪の演出（地図の真ん中の今の天気。寄ったときだけ見える）
+  const fx = pref.fx && sky && sky.now ? SKY.particlesFor(sky.now.kind) : 'clear';
+  const density = ['interpolate', ['linear'], ['zoom'], 10, 0, 12, 0.6];
+  try {
+    map.setRain(fx === 'rain' ? { density, intensity: 1, color: '#a8adbc', opacity: 0.7, 'vignette': 0.4 } : null);
+    map.setSnow(fx === 'snow' ? { density, intensity: 1, color: '#ffffff', opacity: 0.9, 'vignette': 0.3 } : null);
+  } catch { /* 古い地図の部品では演出なし */ }
+  $('credit').textContent = SKY.SKY_CREDIT;
+}
+
+function drawInfo(msg) {
+  const box = $('info');
+  box.replaceChildren();
+  if (msg) box.append(el('p', msg, 'sub'));
+  if (!sky) return;
+  const n = sky.now;
+  box.append(el('p', n ? `今の天気（地図の真ん中）：${n.label}${n.tempC != null ? '・' + n.tempC + '℃' : ''}${n.humidity != null ? '・湿度' + n.humidity + '%' : ''}（アメダス ${n.station}、約${n.distanceKm}km、${jst(n.time)}）` : '今の天気：近く（40km以内）の観測点がないか、読めませんでした'));
+  if (obs) box.append(el('p', `気温の色：全国 ${obs.obs.filter((o) => o.t != null).length} か所の観測（${jst(obs.time)}）`));
+  box.append(el('p', sky.clouds ? `雲：ひまわり ${jst(sky.clouds.time)} の画像` : '雲：画像を読めませんでした'));
+  box.append(el('p', sky.rain ? `雨雲：気象庁ナウキャスト ${jst(sky.rain.time)} の観測` : '雨雲：読めませんでした'));
+  const ty = sample ? SAMPLE.typhoons : sky.typhoons;
+  const tyBad = !sample && (sky.problems.includes('typhoon_list') || sky.problems.includes('typhoon_shape'));
+  box.append(el('p', ty.length ? '台風：' + ty.map((t) => `${t.label}${sample ? '（見本）' : ''}`).join('、') + (tyBad ? '（読めなかった台風あり）' : '') : tyBad ? '台風：読めませんでした' : '台風：今はありません'));
+  const PN = { clouds: '雲', rain: '雨雲', typhoon_list: '台風', typhoon_shape: '台風の形', now: 'アメダス' };
+  const errs = Object.entries(skyErr).concat(sky.problems.filter((k) => !(PN[k] in skyErr)).map((k) => [PN[k], '形が読めない']));
+  if (errs.length) box.append(el('p', 'データの形の確認：' + errs.map(([k, v]) => `${k}＝${v}`).join(' ／ '), 'sub'));
+  else box.append(el('p', 'データの形の確認：すべて読めました', 'sub'));
+}
+
+function toggle(btn, k) {
+  btn.setAttribute('aria-pressed', String(pref[k]));
+  btn.addEventListener('click', () => { pref[k] = !pref[k]; btn.setAttribute('aria-pressed', String(pref[k])); try { localStorage.setItem(PREF, JSON.stringify(pref)); } catch {} apply(); });
+}
+toggle($('tClouds'), 'clouds'); toggle($('tRain'), 'rain'); toggle($('tTyphoon'), 'typhoon'); toggle($('tFx'), 'fx'); toggle($('tThermo'), 'thermo');
+$('tSample').addEventListener('click', () => {
+  sample = !sample;
+  $('tSample').setAttribute('aria-pressed', String(sample));
+  apply(); drawInfo();
+  if (sample && map) map.flyTo({ center: [SAMPLE.typhoons[0].lng, SAMPLE.typhoons[0].lat], zoom: 4 });
+});
+$('reload').addEventListener('click', () => refresh());
+
+function start(token) {
+  $('tokenBox').style.display = 'none';
+  mapboxgl.accessToken = token;
+  map = new mapboxgl.Map({ container: 'map', style: 'mapbox://styles/mapbox/standard', projection: 'globe', center: [137.5, 36], zoom: 4.3, language: 'ja' });
+  map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'top-left');
+  map.on('style.load', () => { ready = true; apply(); });
+  map.on('move', onMove);
+  map.on('error', (e) => { if (e && e.error && /401|403|token/i.test(String(e.error.message))) { drawInfo('Mapbox のトークンが使えませんでした'); } });
+  refresh();
+  setInterval(refresh, 5 * 60 * 1000);
+}
+
+const saved = (() => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } })();
+if (/^pk\.[A-Za-z0-9._-]{10,}$/.test(saved)) start(saved);
+else {
+  $('tokenBox').style.display = 'flex';
+  $('saveToken').addEventListener('click', () => {
+    const v = $('token').value.trim();
+    if (!/^pk\.[A-Za-z0-9._-]{10,}$/.test(v)) { alert('pk. で始まる公開トークンを入れてください（sk. は使えません）'); return; }
+    try { localStorage.setItem(KEY, v); } catch {}
+    start(v);
+  });
+  // トークンが無くても、データが読めるかだけは確かめられる
+  refresh();
+}
+</script>
+</body>
+</html>
